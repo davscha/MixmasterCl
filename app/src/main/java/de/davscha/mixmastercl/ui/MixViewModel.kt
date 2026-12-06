@@ -310,6 +310,35 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
         p.copy(lanes = lanes)
     }
 
+    // ---------- Timeline-Bearbeitung (T04: Editing Your Mix on the Timeline) ----------
+
+    fun info(msg: String) { _message.value = msg }
+
+    private fun editClip(id: String, f: (Clip) -> Clip) = updateProject { p ->
+        p.copy(clips = p.clips.map { if (it.id == id) f(it) else it })
+    }
+
+    /** Überblendung zum vorherigen Song (= Song nach links/rechts schieben). */
+    fun setOverlap(id: String, beats: Double) = editClip(id) { it.copy(overlapBeats = beats.coerceAtLeast(0.0)) }
+
+    /** Vorne kürzen: Inhalt beginnt später, das Ende bleibt; die Überblendung wandert mit. */
+    fun trimStart(id: String, in0: Double, len0: Double, overlap0: Double?, delta: Double) = editClip(id) { c ->
+        val end = in0 + len0
+        val newIn = (in0 + delta).coerceIn(0.0, end - MIN_CLIP_BEATS)
+        val d = newIn - in0
+        c.copy(
+            inBeat = newIn,
+            lengthBeats = end - newIn,
+            overlapBeats = overlap0?.let { (it - d).coerceAtLeast(0.0) } ?: c.overlapBeats,
+        )
+    }
+
+    /** Hinten kürzen oder verlängern (bis zum Song-Ende). */
+    fun setLength(id: String, len: Double) = editClip(id) { c ->
+        val max = libMap()[c.trackId]?.let { floor(it.beats - c.inBeat) } ?: c.lengthBeats
+        c.copy(lengthBeats = len.coerceIn(MIN_CLIP_BEATS, max.coerceAtLeast(MIN_CLIP_BEATS)))
+    }
+
     // ---------- Projekte ----------
 
     fun newProject() { stop(); _selected.value = null; _project.value = Project(); rebuild() }
@@ -411,5 +440,6 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Standard-Transition: 32 Beats = 8 Takte. */
         const val DEFAULT_TRANSITION_BEATS = 32.0
+        const val MIN_CLIP_BEATS = 8.0
     }
 }

@@ -45,7 +45,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextMeasurer
@@ -106,6 +108,8 @@ private class Geo(
 }
 
 /** Punkte einer Hüllkurve – bei automatischer Lautstärke die erzeugten Punkte. */
+private enum class ClipAction { MOVE, TRIM_START, TRIM_END }
+
 private fun pointsOf(p: PlacedClip, t: EnvType): List<EnvPoint> =
     p.clip.envelope(t) ?: if (t == EnvType.VOLUME) p.autoVolumePoints() else emptyList()
 
@@ -119,6 +123,7 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
     val mode by vm.envMode.collectAsState()
     val project by vm.project.collectAsState()
     val tempo by vm.tempo.collectAsState()
+    val haptic = LocalHapticFeedback.current
     val tempoState = rememberUpdatedState(tempo)
     // Wertebereich der Tempo-Spur: aus den Songs, auf 10er gerundet (bleibt beim Ziehen stabil)
     val bpmRange = remember(placed) {
@@ -210,43 +215,98 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                                 }
                                 return@awaitEachGesture
                             }
-                            val sel = selectedState.value ?: return@awaitEachGesture
-                            val p = placedState.value.firstOrNull { it.clip.id == sel } ?: return@awaitEachGesture
-                            val type = modeState.value
                             val geo = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
-                            val pts = pointsOf(p, type)
-                            val radius = 26.dp.toPx()
-                            var hit = -1
-                            var best = radius * radius
-                            pts.forEachIndexed { i, pt ->
-                                val dx = geo.x(p.startBeat + pt.beat) - down.position.x
-                                val dy = geo.y(p.lane, pt.value) - down.position.y
-                                val d = dx * dx + dy * dy
-                                if (d < best) { best = d; hit = i }
+                            val sel = selectedState.value
+                            val selP = placedState.value.firstOrNull { it.clip.id == sel }
+                            val type = modeState.value
+
+                            // a) Hüllkurve des gewählten Songs: Punkt oder Linie greifen
+                            if (selP != null && sel != null) {
+                                val pts = pointsOf(selP, type)
+                                val radius = 26.dp.toPx()
+                                var hit = -1
+                                var best = radius * radius
+                                pts.forEachIndexed { i, pt ->
+                                    val dx = geo.x(selP.startBeat + pt.beat) - down.position.x
+                                    val dy = geo.y(selP.lane, pt.value) - down.position.y
+                                    val d = dx * dx + dy * dy
+                                    if (d < best) { best = d; hit = i }
+                                }
+                                if (hit < 0) {
+                                    val rel = geo.beat(down.position.x) - selP.startBeat
+                                    if (rel >= 0 && rel <= selP.clip.lengthBeats) {
+                                        val lineY = geo.y(selP.lane, selP.envValueAt(type, rel))
+                                        if (kotlin.math.abs(lineY - down.position.y) <= 22.dp.toPx()) {
+                                            hit = vm.addPoint(sel, type, rel, selP.envValueAt(type, rel))
+                                        }
+                                    }
+                                }
+                                if (hit >= 0) {
+                                    down.consume()
+                                    var moved = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) {
+                                            // langes Halten ohne Bewegung = Punkt löschen
+                                            if (!moved && ch.uptimeMillis - down.uptimeMillis > 450) vm.removePoint(sel, type, hit)
+                                            ch.consume()
+                                            break
+                                        }
+                                        if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                                        if (moved) {
+                                            val g = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
+                                            vm.movePoint(sel, type, hit, g.beat(ch.position.x) - selP.startBeat, g.v(selP.lane, ch.position.y))
+                                        }
+                                        ch.consume()
+                                    }
+                                    return@awaitEachGesture
+                                }
                             }
-                            if (hit < 0) {
-                                // Kein Punkt getroffen, aber die Linie? → dort einen Punkt anlegen und gleich ziehen
-                                val rel = geo.beat(down.position.x) - p.startBeat
-                                if (rel < 0 || rel > p.clip.lengthBeats) return@awaitEachGesture
-                                val lineY = geo.y(p.lane, p.envValueAt(type, rel))
-                                if (kotlin.math.abs(lineY - down.position.y) > 22.dp.toPx()) return@awaitEachGesture
-                                hit = vm.addPoint(sel, type, rel, p.envValueAt(type, rel))
+
+                            // b) Song verschieben (halten + ziehen) oder an den Kanten kürzen (T04)
+                            val downBeat = geo.beat(down.position.x)
+                            val lane = geo.lane(down.position.y)
+                            val target = placedState.value.firstOrNull {
+                                it.lane == lane && downBeat >= it.startBeat && downBeat < it.endBeat
+                            } ?: return@awaitEachGesture
+                            val edge = 20.dp.toPx()
+                            val isSel = target.clip.id == sel
+                            val action = when {
+                                isSel && kotlin.math.abs(down.position.x - geo.x(target.startBeat)) < edge -> ClipAction.TRIM_START
+                                isSel && kotlin.math.abs(down.position.x - geo.x(target.endBeat)) < edge -> ClipAction.TRIM_END
+                                else -> ClipAction.MOVE
+                            }
+                            if (action == ClipAction.MOVE) {
+                                // erst nach kurzem Halten – sonst bleibt Wischen = Scrollen
+                                val aborted = withTimeoutOrNull(380L) {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                        if (!ch.pressed || ev.changes.size > 1) return@withTimeoutOrNull true
+                                        if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull true
+                                    }
+                                }
+                                if (aborted != null) return@awaitEachGesture
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                vm.select(target.clip.id)
+                                if (target.index == 0) {
+                                    vm.info("Der erste Song bestimmt den Anfang – verschiebe den zweiten, um die Überblendung zu ändern.")
+                                }
                             }
                             down.consume()
-                            var moved = false
+                            val c0 = target.clip
+                            val fade0 = target.fadeInBeats
+                            val ppb0 = geo.ppb
                             while (true) {
                                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) {
-                                    // langes Halten ohne Bewegung = Punkt löschen
-                                    if (!moved && ch.uptimeMillis - down.uptimeMillis > 450) vm.removePoint(sel, type, hit)
-                                    ch.consume()
-                                    break
-                                }
-                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
-                                if (moved) {
-                                    val g = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
-                                    vm.movePoint(sel, type, hit, g.beat(ch.position.x) - p.startBeat, g.v(p.lane, ch.position.y))
+                                if (!ch.pressed) { ch.consume(); break }
+                                val d = kotlin.math.round((ch.position.x - down.position.x) / ppb0).toDouble()
+                                when (action) {
+                                    ClipAction.MOVE -> if (target.index > 0) vm.setOverlap(c0.id, fade0 - d)
+                                    ClipAction.TRIM_START -> vm.trimStart(c0.id, c0.inBeat, c0.lengthBeats, if (target.index > 0) fade0 else null, d)
+                                    ClipAction.TRIM_END -> vm.setLength(c0.id, c0.lengthBeats + d)
                                 }
                                 ch.consume()
                             }
@@ -565,6 +625,12 @@ private fun DrawScope.drawTimeline(
             if (isSel) Color.White else base, Offset(x0, top), Size(x1 - x0, h), CornerRadius(4f),
             style = Stroke(width = if (isSel) 3f else 1.5f),
         )
+        if (isSel) {
+            // Griffe zum Kürzen an beiden Kanten
+            val hh = h * 0.4f
+            drawRoundRect(Color.White, Offset(x0, top + (h - hh) / 2), Size(8f, hh), CornerRadius(3f))
+            drawRoundRect(Color.White, Offset(x1 - 8f, top + (h - hh) / 2), Size(8f, hh), CornerRadius(3f))
+        }
     }
 
     // Abspielkopf

@@ -13,7 +13,7 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 | T01 | Your First Mix | ✅ |
 | T02 | Adjusting Volumes and EQ | ✅ |
 | T03 | Controlling Your Tempo | ✅ |
-| T04 | Editing Your Mix on the Timeline | ⏳ |
+| T04 | Editing Your Mix on the Timeline | 🔧 (Verschieben & Kürzen) |
 | T05 | Remixing with Loops and Overlays | ⏳ |
 | T06 | Playing with Plug-in Effects | ⏳ |
 | T07 | Working with Difficult Songs | ⏳ |
@@ -67,6 +67,14 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
   - Links zeigt das Feld **TEMPO** das aktuelle BPM; bei eigener Kurve: antippen = zurücksetzen.
 - Statusbalken (CURRENT/REMAINING/TOTAL) rechnet mit der echten Tempokurve.
 - Playlist: BPM rot = großer Tempo-Sprung (> 8 %) zum vorherigen Song.
+
+## T04 – Editing Your Mix on the Timeline (Teil 1)
+
+- **Song verschieben:** Finger auf den Song, kurz halten (Vibration), dann ziehen.
+  Nach links = längere Überblendung, nach rechts = kürzere. Alle folgenden Songs rutschen mit.
+  Der erste Song bestimmt den Mix-Anfang und bleibt stehen.
+- **Song kürzen:** Gewählter Song hat weiße Griffe an beiden Kanten – Kante ziehen kürzt vorn bzw. hinten.
+- Alles rastet auf ganze Beats ein.
 
 ## Technik
 
