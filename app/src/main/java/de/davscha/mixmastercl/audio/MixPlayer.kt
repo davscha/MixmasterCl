@@ -71,6 +71,15 @@ class MixPlayer {
     }
 
     private fun loop(t: AudioTrack) {
+        try {
+            loopInner(t)
+        } catch (e: Throwable) {
+            android.util.Log.e("MixPlayer", "Wiedergabe abgebrochen", e)
+            running = false
+        }
+    }
+
+    private fun loopInner(t: AudioTrack) {
         val engine = MixEngine()
         val out = ShortArray(BLOCK * 2)
         var renderPos = startFrame
@@ -120,9 +129,11 @@ class MixPlayer {
 
     private fun stopTrack() {
         running = false
-        thread?.join(500)
+        val th = thread
+        track?.let { runCatching { it.pause(); it.flush() } } // löst ein blockierendes write()
+        th?.join(1500)
         thread = null
-        track?.let { runCatching { it.pause(); it.flush(); it.stop() }; it.release() }
+        track?.let { runCatching { it.stop() }; runCatching { it.release() } }
         track = null
     }
 

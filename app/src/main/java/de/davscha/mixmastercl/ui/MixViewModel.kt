@@ -10,6 +10,8 @@ import de.davscha.mixmastercl.audio.MixPlan
 import de.davscha.mixmastercl.audio.MixPlayer
 import de.davscha.mixmastercl.audio.PlanClip
 import de.davscha.mixmastercl.model.Clip
+import de.davscha.mixmastercl.model.EnvPoint
+import de.davscha.mixmastercl.model.EnvType
 import de.davscha.mixmastercl.model.Library
 import de.davscha.mixmastercl.model.LibraryTrack
 import de.davscha.mixmastercl.model.PlacedClip
@@ -72,6 +74,11 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     val levels: StateFlow<Pair<Float, Float>> = _levels.asStateFlow()
 
     private var pollJob: Job? = null
+    private var saveJob: Job? = null
+
+    /** Welche Hüllkurve auf der Timeline angezeigt und bearbeitet wird (T02). */
+    private val _envMode = MutableStateFlow(EnvType.VOLUME)
+    val envMode: StateFlow<EnvType> = _envMode.asStateFlow()
 
     init { rebuild(save = false) }
 
@@ -89,10 +96,15 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
             val buf = store.pcm(pc.track.id) ?: return@mapNotNull null
             PlanClip(pc, buf, buf.capacity() / 2L)
         }
-        player.plan = MixPlan(bpm, planClips)
+        player.plan = MixPlan(bpm, planClips, p.lanes)
         if (save) {
-            val snapshot = p
-            viewModelScope.launch(Dispatchers.IO) { runCatching { store.saveCurrent(snapshot) } }
+            // gebündelt speichern, damit Ziehen von Punkten nicht ständig schreibt
+            saveJob?.cancel()
+            saveJob = viewModelScope.launch {
+                delay(600)
+                val snapshot = _project.value
+                withContext(Dispatchers.IO) { runCatching { store.saveCurrent(snapshot) } }
+            }
         }
     }
 
@@ -167,8 +179,9 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     fun moveClip(id: String, delta: Int) = updateProject { p ->
         val list = p.clips.toMutableList()
         val i = list.indexOfFirst { it.id == id }
-        val j = i + delta
-        if (i < 0 || j !in list.indices) return@updateProject p
+        if (i < 0) return@updateProject p
+        val j = (i + delta).coerceIn(0, list.size - 1)
+        if (j == i) return@updateProject p
         val c = list.removeAt(i)
         list.add(j, c)
         p.copy(clips = list)
@@ -192,6 +205,62 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
                 if (c.trackId == id && t != null) c.copy(lengthBeats = floor(t.beats - c.inBeat).coerceAtLeast(4.0)) else c
             })
         }
+    }
+
+    // ---------- Hüllkurven & Kanalzüge (T02: Adjusting Volumes and EQ) ----------
+
+    fun setEnvMode(t: EnvType) { _envMode.value = t }
+
+    private fun editEnvelope(clipId: String, type: EnvType, f: (List<EnvPoint>) -> List<EnvPoint>) {
+        val placed = _placed.value.firstOrNull { it.clip.id == clipId } ?: return
+        val current = placed.clip.envelope(type) ?: placed.autoVolumePoints()
+        val next = f(current).sortedBy { it.beat }
+        updateProject { p ->
+            p.copy(clips = p.clips.map { if (it.id == clipId) it.withEnvelope(type, next) else it })
+        }
+    }
+
+    /** Neuen Punkt einfügen; liefert seinen Index. */
+    fun addPoint(clipId: String, type: EnvType, beat: Double, value: Float): Int {
+        val pt = EnvPoint(beat, value.coerceIn(0f, 1f))
+        var index = 0
+        editEnvelope(clipId, type) { list ->
+            val out = (list + pt).sortedBy { it.beat }
+            index = out.indexOf(pt)
+            out
+        }
+        return index
+    }
+
+    /** Punkt verschieben – bleibt zwischen seinen Nachbarn. */
+    fun movePoint(clipId: String, type: EnvType, index: Int, beat: Double, value: Float) =
+        editEnvelope(clipId, type) { list ->
+            if (index !in list.indices) return@editEnvelope list
+            val lo = if (index > 0) list[index - 1].beat else 0.0
+            val placed = _placed.value.firstOrNull { it.clip.id == clipId }
+            val hiLimit = placed?.clip?.lengthBeats ?: Double.MAX_VALUE
+            val hi = if (index < list.size - 1) list[index + 1].beat else hiLimit
+            list.toMutableList().also {
+                it[index] = EnvPoint(beat.coerceIn(lo, hi), value.coerceIn(0f, 1f))
+            }
+        }
+
+    fun removePoint(clipId: String, type: EnvType, index: Int) =
+        editEnvelope(clipId, type) { list -> if (index in list.indices) list.filterIndexed { i, _ -> i != index } else list }
+
+    /** Hüllkurve zurücksetzen (Lautstärke → automatische Überblendung, EQ → neutral). */
+    fun resetEnvelope(clipId: String, type: EnvType?) = updateProject { p ->
+        p.copy(clips = p.clips.map { c ->
+            if (c.id != clipId) c
+            else if (type == null) c.copy(volume = null, treble = emptyList(), mid = emptyList(), bass = emptyList())
+            else c.withEnvelope(type, null)
+        })
+    }
+
+    fun setLane(lane: Int, type: EnvType, db: Float) = updateProject { p ->
+        val lanes = List(maxOf(p.lanes.size, lane + 1)) { p.lane(it) }.toMutableList()
+        lanes[lane] = lanes[lane].with(type, db)
+        p.copy(lanes = lanes)
     }
 
     // ---------- Projekte ----------

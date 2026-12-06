@@ -11,7 +11,7 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 | Episode | Thema | Status |
 |---|---|---|
 | T01 | Your First Mix | ✅ |
-| T02 | Adjusting Volumes and EQ | ⏳ |
+| T02 | Adjusting Volumes and EQ | ✅ |
 | T03 | Controlling Your Tempo | ⏳ |
 | T04 | Editing Your Mix on the Timeline | ⏳ |
 | T05 | Remixing with Loops and Overlays | ⏳ |
@@ -32,6 +32,23 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
   Wischen = scrollen, zwei Finger = zoomen, Tippen = Position setzen/Song wählen,
   Doppeltipp = ganzen Mix einpassen. Rechts die Pegelanzeige.
 - **Datei-Menü**: Mix speichern/öffnen, Mix als WAV exportieren.
+
+## T02 – Adjusting Volumes and EQ
+
+- **Hüllkurven-Umschalter** oben links an der Timeline: **VOL** (Lautstärke), **HI** (Höhen), **MID** (Mitten), **LO** (Bass).
+- Song in der Timeline antippen → er ist gewählt (weißer Rahmen), seine Punkte erscheinen.
+  - **Tippen** in den gewählten Song: neuer Punkt an dieser Stelle
+  - **Punkt ziehen**: verschieben (bleibt zwischen seinen Nachbarn)
+  - **Punkt lange halten und loslassen**: löschen
+  - Hohle Punkte = automatische Überblendung; sobald du einen ziehst, wird daraus eine eigene Kurve.
+- Werkzeugleiste oben rechts: aktuelle Kurve zurücksetzen / alles zurücksetzen.
+- **Kanalzüge** links mit vier Drehreglern je Spur (VOL, HI, MID, LO): hoch/runter wischen, Doppeltipp = 0 dB.
+  EQ ganz runter = KILL.
+- EQ: Low-Shelf 220 Hz, Peak 1,1 kHz, High-Shelf 4,5 kHz.
+
+### Fixes
+- Absturz behoben: Beat-Zahlen am rechten Rand des Lineals
+- Playlist: Tracks über den Greifer ≡ per Finger verschieben
 
 ## Technik
 

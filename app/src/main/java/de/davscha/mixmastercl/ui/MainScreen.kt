@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,6 +61,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -400,6 +407,7 @@ private fun PlaylistPanel(
             Text("${placed.size} Songs", color = FusionColors.TextDim, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
         }
         TableHeader {
+            Spacer(Modifier.width(34.dp))
             HeaderCell("#", 0.5f) {}
             HeaderCell("Titel", 3f) {}
             HeaderCell("Interpret", 2f) {}
@@ -412,18 +420,49 @@ private fun PlaylistPanel(
             LazyColumn(Modifier.fillMaxSize()) {
                 itemsIndexed(placed, key = { _, p -> p.clip.id }) { i, p ->
                     var menu by remember { mutableStateOf(false) }
-                    Box {
+                    var dragY by remember { mutableFloatStateOf(0f) }
+                    var dragging by remember { mutableStateOf(false) }
+                    var rowH by remember { mutableIntStateOf(1) }
+                    val clipId = rememberUpdatedState(p.clip.id)
+                    Box(
+                        Modifier.zIndex(if (dragging) 1f else 0f)
+                            .graphicsLayer { translationY = dragY }
+                            .onSizeChanged { rowH = it.height },
+                    ) {
                         Row(
                             Modifier.fillMaxWidth()
-                                .background(if (selected == p.clip.id) FusionColors.Selected else Color.Transparent)
+                                .background(
+                                    when {
+                                        dragging -> FusionColors.PanelLight
+                                        selected == p.clip.id -> FusionColors.Selected
+                                        else -> Color.Transparent
+                                    },
+                                )
                                 .combinedClickable(
                                     onClick = { vm.select(p.clip.id) },
                                     onDoubleClick = { vm.select(p.clip.id); vm.seekBeat(p.startBeat); if (!playing) vm.togglePlay() },
                                     onLongClick = { vm.select(p.clip.id); menu = true },
                                 )
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                .padding(end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // Greifer: Zeile mit dem Finger an eine neue Stelle ziehen
+                            Icon(
+                                Icons.Default.DragHandle, "Verschieben", tint = FusionColors.TextDim,
+                                modifier = Modifier.size(40.dp).padding(8.dp)
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDragStart = { dragging = true; dragY = 0f },
+                                            onDragEnd = {
+                                                val steps = kotlin.math.round(dragY / rowH).toInt()
+                                                dragging = false; dragY = 0f
+                                                if (steps != 0) vm.moveClip(clipId.value, steps)
+                                            },
+                                            onDragCancel = { dragging = false; dragY = 0f },
+                                            onDrag = { ch, d -> ch.consume(); dragY += d.y },
+                                        )
+                                    },
+                            )
                             Cell("${i + 1}", 0.5f, dim = true)
                             Cell(p.track.title, 3f)
                             Cell(p.track.artist, 2f, dim = true)
@@ -438,6 +477,7 @@ private fun PlaylistPanel(
                             DropdownMenuItem(text = { Text("Nach oben") }, onClick = { menu = false; vm.moveClip(p.clip.id, -1) })
                             DropdownMenuItem(text = { Text("Nach unten") }, onClick = { menu = false; vm.moveClip(p.clip.id, 1) })
                             DropdownMenuItem(text = { Text("BPM / Beat-Raster bearbeiten …") }, onClick = { menu = false; onEditBpm(p.track) })
+                            DropdownMenuItem(text = { Text("Hüllkurven zurücksetzen") }, onClick = { menu = false; vm.resetEnvelope(p.clip.id, null) })
                             DropdownMenuItem(
                                 text = { Text("Aus Playlist entfernen") },
                                 leadingIcon = { Icon(Icons.Default.Delete, null) },

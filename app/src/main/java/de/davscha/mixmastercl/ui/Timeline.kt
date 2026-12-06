@@ -2,18 +2,26 @@ package de.davscha.mixmastercl.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -35,26 +44,55 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.davscha.mixmastercl.audio.Decoder
-import de.davscha.mixmastercl.audio.MixEngine
+import de.davscha.mixmastercl.model.EQ_NEUTRAL
+import de.davscha.mixmastercl.model.EnvPoint
+import de.davscha.mixmastercl.model.EnvType
+import de.davscha.mixmastercl.model.LANE_COUNT
+import de.davscha.mixmastercl.model.LaneMix
 import de.davscha.mixmastercl.model.PlacedClip
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
-/** Anzahl der Spuren wie in Fusion (Spur 1+2 für Songs, 3+4 später für Overlays). */
-private const val LANES = 4
+private val RULER = 26.dp
+private val STRIP = 132.dp
 
-private fun laneOf(p: PlacedClip) = p.index % 2
+fun envColor(t: EnvType): Color = when (t) {
+    EnvType.VOLUME -> FusionColors.Volume
+    EnvType.TREBLE -> Color(0xFF5AC8FA)
+    EnvType.MID -> Color(0xFF7CFC6A)
+    EnvType.BASS -> Color(0xFFFF5A5A)
+}
+
+/** Umrechnung zwischen Beats/Werten und Bildschirmkoordinaten. */
+private class Geo(val rulerH: Float, height: Float, val ppb: Float, val scroll: Float) {
+    val laneH = (height - rulerH) / LANE_COUNT
+    fun x(beat: Double) = ((beat - scroll) * ppb).toFloat()
+    fun beat(x: Float) = (scroll + x / ppb).toDouble()
+    fun top(lane: Int) = rulerH + lane * laneH + 3f
+    val h get() = laneH - 6f
+    fun y(lane: Int, v: Float) = top(lane) + (1f - v) * (h - 8f) + 4f
+    fun v(lane: Int, y: Float) = (1f - (y - top(lane) - 4f) / (h - 8f)).coerceIn(0f, 1f)
+    fun lane(y: Float) = ((y - rulerH) / laneH).toInt()
+}
+
+/** Punkte einer Hüllkurve – bei automatischer Lautstärke die erzeugten Punkte. */
+private fun pointsOf(p: PlacedClip, t: EnvType): List<EnvPoint> =
+    p.clip.envelope(t) ?: if (t == EnvType.VOLUME) p.autoVolumePoints() else emptyList()
 
 @Composable
 fun Timeline(vm: MixViewModel, modifier: Modifier) {
@@ -63,11 +101,15 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
     val playing by vm.playing.collectAsState()
     val selected by vm.selected.collectAsState()
     val levels by vm.levels.collectAsState()
+    val mode by vm.envMode.collectAsState()
+    val project by vm.project.collectAsState()
 
     var ppb by rememberSaveable { mutableFloatStateOf(3f) }     // Pixel pro Beat (Zoom)
     var scroll by rememberSaveable { mutableFloatStateOf(0f) }  // Beat am linken Rand
     var widthPx by remember { mutableIntStateOf(1) }
     val placedState = rememberUpdatedState(placed)
+    val selectedState = rememberUpdatedState(selected)
+    val modeState = rememberUpdatedState(mode)
     val totalBeats = placed.maxOfOrNull { it.endBeat }?.toFloat() ?: 0f
     val peaks = remember { HashMap<String, ByteArray?>() }
     val measurer = rememberTextMeasurer()
@@ -83,18 +125,65 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
     Column(modifier.background(FusionColors.Background)) {
         Row(Modifier.fillMaxWidth().weight(1f)) {
             // ---------- Kanalzüge links ----------
-            Column(Modifier.width(92.dp).fillMaxHeight().padding(top = 26.dp)) {
-                for (lane in 0 until LANES) {
+            Column(Modifier.width(STRIP).fillMaxHeight()) {
+                EnvModeSelector(mode, vm::setEnvMode, Modifier.fillMaxWidth().height(RULER))
+                for (lane in 0 until LANE_COUNT) {
                     val current = placed.lastOrNull {
-                        laneOf(it) == lane && position >= it.startBeat && position < it.endBeat
-                    } ?: placed.firstOrNull { laneOf(it) == lane && it.startBeat >= position }
-                    ChannelStrip(lane, current?.track?.title, Modifier.fillMaxWidth().weight(1f))
+                        it.lane == lane && position >= it.startBeat && position < it.endBeat
+                    } ?: placed.firstOrNull { it.lane == lane && it.startBeat >= position }
+                    ChannelStrip(
+                        lane = lane,
+                        title = current?.track?.title,
+                        mix = project.lane(lane),
+                        onChange = { t, db -> vm.setLane(lane, t, db) },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
                 }
             }
             // ---------- Spuren ----------
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .onSizeChanged { widthPx = it.width }
+                    // 1) Hüllkurvenpunkte greifen (hat Vorrang, deshalb Initial-Pass)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val sel = selectedState.value ?: return@awaitEachGesture
+                            val p = placedState.value.firstOrNull { it.clip.id == sel } ?: return@awaitEachGesture
+                            val type = modeState.value
+                            val geo = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                            val pts = pointsOf(p, type)
+                            val radius = 26.dp.toPx()
+                            var hit = -1
+                            var best = radius * radius
+                            pts.forEachIndexed { i, pt ->
+                                val dx = geo.x(p.startBeat + pt.beat) - down.position.x
+                                val dy = geo.y(p.lane, pt.value) - down.position.y
+                                val d = dx * dx + dy * dy
+                                if (d < best) { best = d; hit = i }
+                            }
+                            if (hit < 0) return@awaitEachGesture
+                            down.consume()
+                            var moved = false
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) {
+                                    // langes Halten ohne Bewegung = Punkt löschen
+                                    if (!moved && ch.uptimeMillis - down.uptimeMillis > 450) vm.removePoint(sel, type, hit)
+                                    ch.consume()
+                                    break
+                                }
+                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                                if (moved) {
+                                    val g = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                                    vm.movePoint(sel, type, hit, g.beat(ch.position.x) - p.startBeat, g.v(p.lane, ch.position.y))
+                                }
+                                ch.consume()
+                            }
+                        }
+                    }
+                    // 2) Wischen = scrollen, zwei Finger = zoomen
                     .pointerInput(Unit) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
                             val beatAtFinger = scroll + centroid.x / ppb
@@ -105,20 +194,27 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                             scroll = scroll.coerceIn(-8f, maxScroll)
                         }
                     }
+                    // 3) Tippen
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { off ->
-                                val beat = (scroll + off.x / ppb).toDouble()
-                                val rulerH = 26.dp.toPx()
-                                if (off.y > rulerH) {
-                                    val laneH = (size.height - rulerH) / LANES
-                                    val lane = ((off.y - rulerH) / laneH).toInt()
+                                val geo = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                                val beat = geo.beat(off.x)
+                                if (off.y <= geo.rulerH) {
+                                    vm.seekBeat(beat.coerceAtLeast(0.0))
+                                } else {
+                                    val lane = geo.lane(off.y)
                                     val hit = placedState.value.firstOrNull {
-                                        laneOf(it) == lane && beat >= it.startBeat && beat < it.endBeat
+                                        it.lane == lane && beat >= it.startBeat && beat < it.endBeat
                                     }
-                                    vm.select(hit?.clip?.id)
+                                    if (hit != null && hit.clip.id == selectedState.value) {
+                                        // Tipp auf den gewählten Song = neuer Hüllkurvenpunkt
+                                        vm.addPoint(hit.clip.id, modeState.value, beat - hit.startBeat, geo.v(lane, off.y))
+                                    } else {
+                                        vm.select(hit?.clip?.id)
+                                        vm.seekBeat(beat.coerceAtLeast(0.0))
+                                    }
                                 }
-                                vm.seekBeat(beat.coerceAtLeast(0.0))
                             },
                             onDoubleTap = {
                                 val total = placedState.value.maxOfOrNull { it.endBeat }?.toFloat() ?: 0f
@@ -131,13 +227,24 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                     },
             ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    drawTimeline(placed, position, selected, ppb, scroll, measurer) { id ->
+                    val geo = Geo(RULER.toPx(), size.height, ppb, scroll)
+                    drawTimeline(geo, placed, position, selected, mode, measurer) { id ->
                         peaks.getOrPut(id) { vm.store.peaks(id) }
                     }
                 }
+                val sel = placed.firstOrNull { it.clip.id == selected }
+                if (sel != null) {
+                    ClipToolbar(
+                        mode = mode,
+                        onReset = { vm.resetEnvelope(sel.clip.id, mode) },
+                        onResetAll = { vm.resetEnvelope(sel.clip.id, null) },
+                        onClose = { vm.select(null) },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = RULER + 2.dp, end = 4.dp),
+                    )
+                }
             }
             // ---------- Pegelanzeige rechts ----------
-            LevelMeter(levels.first, levels.second, Modifier.width(30.dp).fillMaxHeight().padding(top = 26.dp, bottom = 4.dp))
+            LevelMeter(levels.first, levels.second, Modifier.width(30.dp).fillMaxHeight().padding(top = RULER, bottom = 4.dp))
         }
         // ---------- Scrollbalken unten ----------
         ScrollBar(
@@ -145,49 +252,136 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
             visible = widthPx / ppb,
             total = max(totalBeats, widthPx / ppb),
             onScroll = { scroll = it.coerceIn(-8f, max(0f, totalBeats - 8f)) },
-            modifier = Modifier.fillMaxWidth().height(18.dp).padding(start = 92.dp, end = 30.dp),
+            modifier = Modifier.fillMaxWidth().height(18.dp).padding(start = STRIP, end = 30.dp),
         )
     }
 }
 
+/** Umschalter wie Fusions Hüllkurven-Ansicht: Lautstärke, Höhen, Mitten, Bass. */
 @Composable
-private fun ChannelStrip(lane: Int, title: String?, modifier: Modifier) {
-    Box(
-        modifier.padding(2.dp)
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF3A3F4A), Color(0xFF2A2E37))),
-                androidx.compose.foundation.shape.RoundedCornerShape(3.dp),
-            )
-            .padding(6.dp),
-    ) {
-        Column {
-            Text("${lane + 1}", color = if (lane < 2) FusionColors.Accent else FusionColors.TextDim, fontSize = 13.sp)
-            Text(
-                title ?: if (lane < 2) "" else "Overlay",
-                color = FusionColors.TextDim, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
+private fun EnvModeSelector(mode: EnvType, onSelect: (EnvType) -> Unit, modifier: Modifier) {
+    Row(modifier.background(FusionColors.Header).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (t in EnvType.entries) {
+            val active = t == mode
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .background(if (active) envColor(t).copy(alpha = 0.85f) else Color(0xFF2A2E37), RoundedCornerShape(3.dp))
+                    .clickable { onSelect(t) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(t.label, fontSize = 10.sp, color = if (active) Color.Black else FusionColors.TextDim)
+            }
         }
     }
 }
 
+@Composable
+private fun ClipToolbar(mode: EnvType, onReset: () -> Unit, onResetAll: () -> Unit, onClose: () -> Unit, modifier: Modifier) {
+    Row(
+        modifier.background(Color(0xCC14161B), RoundedCornerShape(6.dp)).padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val label = when (mode) {
+            EnvType.VOLUME -> "Lautstärke auto"
+            EnvType.TREBLE -> "Höhen neutral"
+            EnvType.MID -> "Mitten neutral"
+            EnvType.BASS -> "Bass neutral"
+        }
+        ToolbarText(label, envColor(mode), onReset)
+        ToolbarText("Alles zurücksetzen", FusionColors.Text, onResetAll)
+        ToolbarText("✕", FusionColors.TextDim, onClose)
+    }
+}
+
+@Composable
+private fun ToolbarText(text: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text, color = color, fontSize = 12.sp,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun ChannelStrip(
+    lane: Int,
+    title: String?,
+    mix: LaneMix,
+    onChange: (EnvType, Float) -> Unit,
+    modifier: Modifier,
+) {
+    Column(
+        modifier.padding(2.dp)
+            .background(Brush.verticalGradient(listOf(Color(0xFF3A3F4A), Color(0xFF2A2E37))), RoundedCornerShape(3.dp))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${lane + 1}", color = if (lane < 2) FusionColors.Accent else FusionColors.TextDim, fontSize = 12.sp)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                title ?: if (lane < 2) "" else "Overlay",
+                color = FusionColors.TextDim, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            for (t in EnvType.entries) {
+                val lo = if (t == EnvType.VOLUME) -24f else -30f
+                Knob(t.label, mix.get(t), lo, 6f, envColor(t)) { onChange(t, it) }
+            }
+        }
+    }
+}
+
+/** Drehregler: hoch/runter wischen ändert den Wert, Doppeltipp setzt auf 0 dB. */
+@Composable
+private fun Knob(label: String, value: Float, min: Float, max: Float, color: Color, onChange: (Float) -> Unit) {
+    val valueState = rememberUpdatedState(value)
+    val changeState = rememberUpdatedState(onChange)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Canvas(
+            Modifier.size(24.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { ch, dy ->
+                        ch.consume()
+                        changeState.value((valueState.value - dy / 160f * (max - min)).coerceIn(min, max))
+                    }
+                }
+                .pointerInput(Unit) { detectTapGestures(onDoubleTap = { changeState.value(0f) }) },
+        ) {
+            val r = size.minDimension / 2
+            drawCircle(Brush.radialGradient(listOf(Color(0xFFB9C0CC), Color(0xFF4A505C))), r)
+            drawCircle(Color(0xFF1C1F26), r, style = Stroke(1.5f))
+            // Zeiger von -135° bis +135°
+            val frac = (value - min) / (max - min)
+            val ang = Math.toRadians(-225.0 + 270.0 * frac)
+            val c = Offset(size.width / 2, size.height / 2)
+            drawLine(color, c, Offset(c.x + cos(ang).toFloat() * r * 0.8f, c.y + sin(ang).toFloat() * r * 0.8f), strokeWidth = 3f)
+        }
+        Text(
+            if (value <= -29.9f && label != "VOL") "KILL" else "%.1f".format(value),
+            fontSize = 8.sp, color = FusionColors.TextDim, textAlign = TextAlign.Center,
+        )
+    }
+}
+
 private fun DrawScope.drawTimeline(
+    geo: Geo,
     placed: List<PlacedClip>,
     position: Double,
     selected: String?,
-    ppb: Float,
-    scroll: Float,
+    mode: EnvType,
     measurer: TextMeasurer,
     peaksOf: (String) -> ByteArray?,
 ) {
-    val rulerH = 26.dp.toPx()
-    val laneH = (size.height - rulerH) / LANES
-    fun x(beat: Double) = ((beat - scroll) * ppb).toFloat()
+    val ppb = geo.ppb
+    val scroll = geo.scroll
+    val rulerH = geo.rulerH
 
     // Hintergrund der Spuren
-    for (l in 0 until LANES) {
+    for (l in 0 until LANE_COUNT) {
         drawRect(
             if (l % 2 == 0) Color(0xFF22262E) else Color(0xFF1E2128),
-            topLeft = Offset(0f, rulerH + l * laneH), size = Size(size.width, laneH),
+            topLeft = Offset(0f, rulerH + l * geo.laneH), size = Size(size.width, geo.laneH),
         )
     }
 
@@ -200,42 +394,44 @@ private fun DrawScope.drawTimeline(
     var b = firstBeat
     val labelStyle = TextStyle(color = FusionColors.TextDim, fontSize = 10.sp)
     while (b <= lastBeat) {
-        val xx = x(b.toDouble())
+        val xx = geo.x(b.toDouble())
         drawLine(FusionColors.Grid, Offset(xx, rulerH * 0.55f), Offset(xx, size.height), strokeWidth = 1f)
-        if (xx > -40f) drawText(measurer, "$b", Offset(xx + 3f, 2f), labelStyle)
+        // nur zeichnen, wenn rechts genug Platz ist (sonst wirft drawText eine Exception)
+        if (xx > -40f && xx + 3f < size.width - 30f) {
+            drawText(measurer, "$b", Offset(xx + 3f, 2f), labelStyle, maxLines = 1, size = Size(60f, rulerH))
+        }
         b += step
     }
 
-    // Songs
+    val envCol = envColor(mode)
     for (p in placed) {
-        val x0 = x(p.startBeat)
-        val x1 = x(p.endBeat)
+        val x0 = geo.x(p.startBeat)
+        val x1 = geo.x(p.endBeat)
         if (x1 < 0 || x0 > size.width) continue
-        val lane = laneOf(p)
-        val top = rulerH + lane * laneH + 3f
-        val h = laneH - 6f
+        val lane = p.lane
+        val top = geo.top(lane)
+        val h = geo.h
         val base = if (lane == 0) FusionColors.LaneA else FusionColors.LaneB
         val wave = if (lane == 0) FusionColors.WaveA else FusionColors.WaveB
         val isSel = p.clip.id == selected
 
         drawRoundRect(base.copy(alpha = 0.55f), Offset(x0, top), Size(x1 - x0, h), CornerRadius(4f))
-        // Überblendbereiche markieren
         if (p.fadeInBeats > 0) drawRect(FusionColors.Transition, Offset(x0, top), Size((p.fadeInBeats * ppb).toFloat(), h))
         if (p.fadeOutBeats > 0) {
-            val fx = x(p.endBeat - p.fadeOutBeats)
+            val fx = geo.x(p.endBeat - p.fadeOutBeats)
             drawRect(FusionColors.Transition, Offset(fx, top), Size(x1 - fx, h))
         }
 
-        clipRect(max(0f, x0), top, min(size.width, x1), top + h) {
+        val cx0 = max(0f, x0)
+        val cx1 = min(size.width, x1)
+        clipRect(cx0, top, cx1, top + h) {
             // Wellenform
             val pk = peaksOf(p.track.id)
             if (pk != null && pk.isNotEmpty()) {
                 val mid = top + h / 2
                 val t = p.track
-                val startX = max(0f, x0).toInt()
-                val endX = min(size.width, x1).toInt()
-                var xi = startX
-                while (xi < endX) {
+                var xi = cx0.toInt()
+                while (xi < cx1.toInt()) {
                     val rel0 = scroll + xi / ppb - p.startBeat
                     val rel1 = scroll + (xi + 1) / ppb - p.startBeat
                     val s0 = t.firstBeatFrame + (p.clip.inBeat + rel0) * t.framesPerBeat
@@ -249,30 +445,41 @@ private fun DrawScope.drawTimeline(
                     xi++
                 }
             }
-            // Lautstärke-Linie (automatische Überblendung)
-            val path = Path()
-            val stepPx = 3
-            var first = true
-            var xi = max(0f, x0).toInt()
-            val endX = min(size.width, x1).toInt()
-            while (xi <= endX) {
-                val rel = scroll + xi / ppb - p.startBeat
-                val v = MixEngine.autoVolume(p, rel.coerceIn(0.0, p.clip.lengthBeats))
-                val y = top + (1f - v) * (h - 4f) + 2f
-                if (first) { path.moveTo(xi.toFloat(), y); first = false } else path.lineTo(xi.toFloat(), y)
-                xi += stepPx
+            // 0-dB-Linie bei EQ-Ansicht
+            if (mode != EnvType.VOLUME) {
+                val y0 = geo.y(lane, EQ_NEUTRAL)
+                drawLine(envCol.copy(alpha = 0.25f), Offset(cx0, y0), Offset(cx1, y0), strokeWidth = 1f)
             }
-            drawPath(path, FusionColors.Volume, style = Stroke(width = 2f))
+            // Hüllkurve
+            val path = Path()
+            var first = true
+            var xi = cx0.toInt()
+            while (xi <= cx1.toInt()) {
+                val rel = (scroll + xi / ppb - p.startBeat).coerceIn(0.0, p.clip.lengthBeats)
+                val y = geo.y(lane, p.envValueAt(mode, rel))
+                if (first) { path.moveTo(xi.toFloat(), y); first = false } else path.lineTo(xi.toFloat(), y)
+                xi += 3
+            }
+            drawPath(path, envCol, style = Stroke(width = if (isSel) 2.5f else 1.5f))
             // Titel
-            val w = x1 - max(0f, x0) - 8f
+            val w = cx1 - cx0 - 8f
             if (w > 24f) {
                 drawText(
                     measurer, p.track.title,
-                    topLeft = Offset(max(0f, x0) + 4f, top + 2f),
+                    topLeft = Offset(cx0 + 4f, top + 2f),
                     style = TextStyle(color = Color.White, fontSize = 11.sp),
                     overflow = TextOverflow.Ellipsis, maxLines = 1,
                     size = Size(w, 16.sp.toPx()),
                 )
+            }
+        }
+        // Punkte des gewählten Songs (hohl = automatische Überblendung)
+        if (isSel) {
+            val manual = p.clip.envelope(mode) != null
+            for (pt in pointsOf(p, mode)) {
+                val c = Offset(geo.x(p.startBeat + pt.beat), geo.y(lane, pt.value))
+                if (manual) drawCircle(envCol, 7f, c) else drawCircle(envCol, 7f, c, style = Stroke(2f))
+                drawCircle(Color.Black, 7f, c, style = Stroke(1f))
             }
         }
         drawRoundRect(
@@ -282,7 +489,7 @@ private fun DrawScope.drawTimeline(
     }
 
     // Abspielkopf
-    val px = x(position)
+    val px = geo.x(position)
     if (px in 0f..size.width) {
         drawLine(FusionColors.Playhead, Offset(px, 0f), Offset(px, size.height), strokeWidth = 2.5f)
         val tri = Path().apply { moveTo(px - 7f, 0f); lineTo(px + 7f, 0f); lineTo(px, 10f); close() }
@@ -299,7 +506,6 @@ private fun LevelMeter(l: Float, r: Float, modifier: Modifier) {
         )
         fun bar(xx: Float, v: Float) {
             drawRect(Color(0xFF111317), Offset(xx, 0f), Size(w, size.height))
-            // dB-Skala: -36 dB … 0 dB
             val db = if (v <= 0.0001f) -60f else 20f * kotlin.math.log10(v)
             val frac = ((db + 36f) / 36f).coerceIn(0f, 1f)
             val hh = size.height * frac
