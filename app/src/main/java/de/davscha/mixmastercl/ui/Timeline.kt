@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -143,6 +144,7 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
             // ---------- Spuren ----------
             Box(
                 Modifier.weight(1f).fillMaxHeight()
+                    .clipToBounds() // nichts über die Kanalzüge zeichnen
                     .onSizeChanged { widthPx = it.width }
                     // 1) Hüllkurvenpunkte greifen (hat Vorrang, deshalb Initial-Pass)
                     .pointerInput(Unit) {
@@ -162,7 +164,14 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                                 val d = dx * dx + dy * dy
                                 if (d < best) { best = d; hit = i }
                             }
-                            if (hit < 0) return@awaitEachGesture
+                            if (hit < 0) {
+                                // Kein Punkt getroffen, aber die Linie? → dort einen Punkt anlegen und gleich ziehen
+                                val rel = geo.beat(down.position.x) - p.startBeat
+                                if (rel < 0 || rel > p.clip.lengthBeats) return@awaitEachGesture
+                                val lineY = geo.y(p.lane, p.envValueAt(type, rel))
+                                if (kotlin.math.abs(lineY - down.position.y) > 22.dp.toPx()) return@awaitEachGesture
+                                hit = vm.addPoint(sel, type, rel, p.envValueAt(type, rel))
+                            }
                             down.consume()
                             var moved = false
                             while (true) {
@@ -339,17 +348,21 @@ private fun Knob(label: String, value: Float, min: Float, max: Float, color: Col
     val changeState = rememberUpdatedState(onChange)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(
-            Modifier.size(24.dp)
+            Modifier.size(28.dp)
                 .pointerInput(Unit) {
+                    // ruhiger: ganzer Regelweg ≈ 300 dp Fingerweg
                     detectVerticalDragGestures { ch, dy ->
                         ch.consume()
-                        changeState.value((valueState.value - dy / 160f * (max - min)).coerceIn(min, max))
+                        val full = 300.dp.toPx()
+                        val v = (valueState.value - dy / full * (max - min)).coerceIn(min, max)
+                        // nahe 0 dB einrasten
+                        changeState.value(if (kotlin.math.abs(v) < 0.4f) 0f else v)
                     }
                 }
                 .pointerInput(Unit) { detectTapGestures(onDoubleTap = { changeState.value(0f) }) },
         ) {
             val r = size.minDimension / 2
-            drawCircle(Brush.radialGradient(listOf(Color(0xFFB9C0CC), Color(0xFF4A505C))), r)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFFB9C0CC), Color(0xFF4A505C)), center = Offset(size.width / 2, size.height / 2), radius = r), r)
             drawCircle(Color(0xFF1C1F26), r, style = Stroke(1.5f))
             // Zeiger von -135° bis +135°
             val frac = (value - min) / (max - min)

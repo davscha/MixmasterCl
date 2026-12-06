@@ -49,6 +49,9 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 ### Fixes
 - Absturz behoben: Beat-Zahlen am rechten Rand des Lineals
 - Playlist: Tracks über den Greifer ≡ per Finger verschieben
+- Timeline zeichnet nicht mehr über Kanalzüge und Modus-Umschalter
+- Drehregler ruhiger (ganzer Weg ≈ 300 dp) und rasten bei 0 dB ein
+- Hüllkurve: Linie direkt greifen → Punkt entsteht und hängt am Finger
 
 ## Technik
 
