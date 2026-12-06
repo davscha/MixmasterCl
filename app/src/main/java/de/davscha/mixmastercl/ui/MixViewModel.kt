@@ -18,6 +18,12 @@ import de.davscha.mixmastercl.model.PlacedClip
 import de.davscha.mixmastercl.model.Project
 import de.davscha.mixmastercl.model.Store
 import de.davscha.mixmastercl.model.effectiveBpm
+import de.davscha.mixmastercl.model.MAX_BPM
+import de.davscha.mixmastercl.model.MIN_BPM
+import de.davscha.mixmastercl.model.TempoMap
+import de.davscha.mixmastercl.model.TempoMode
+import de.davscha.mixmastercl.model.TempoPoint
+import de.davscha.mixmastercl.model.autoTempo
 import de.davscha.mixmastercl.model.place
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +55,10 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _bpm = MutableStateFlow(128.0)
     val bpm: StateFlow<Double> = _bpm.asStateFlow()
+
+    /** Tempokarte des Mixes (Beat ↔ Zeit, aktuelles BPM). */
+    private val _tempo = MutableStateFlow(TempoMap(listOf(TempoPoint(0.0, 128.0))))
+    val tempo: StateFlow<TempoMap> = _tempo.asStateFlow()
 
     private val _import = MutableStateFlow<ImportState?>(null)
     val importState: StateFlow<ImportState?> = _import.asStateFlow()
@@ -89,14 +99,16 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
         val lib = libMap()
         val p = _project.value
         val bpm = p.effectiveBpm(lib)
-        val placed = p.copy(masterBpm = bpm).place(lib)
+        val placed = p.place(lib)
         _bpm.value = bpm
         _placed.value = placed
+        val tempo = TempoMap(p.tempo ?: autoTempo(p, placed, bpm))
+        _tempo.value = tempo
         val planClips = placed.mapNotNull { pc ->
             val buf = store.pcm(pc.track.id) ?: return@mapNotNull null
             PlanClip(pc, buf, buf.capacity() / 2L)
         }
-        player.plan = MixPlan(bpm, planClips, p.lanes)
+        player.plan = MixPlan(tempo, planClips, p.lanes)
         if (save) {
             // gebündelt speichern, damit Ziehen von Punkten nicht ständig schreibt
             saveJob?.cancel()
@@ -191,6 +203,41 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMasterBpm(auto: Boolean, bpm: Double) =
         updateProject { it.copy(autoBpm = auto, masterBpm = bpm.coerceIn(40.0, 250.0)) }
+
+    // ---------- Tempo (T03: Controlling Your Tempo) ----------
+
+    fun setTempo(mode: TempoMode, autoMedian: Boolean, bpm: Double, resetCurve: Boolean) = updateProject {
+        it.copy(
+            tempoMode = mode, autoBpm = autoMedian, masterBpm = bpm.coerceIn(MIN_BPM, MAX_BPM),
+            tempo = if (resetCurve) null else it.tempo,
+        )
+    }
+
+    private fun editTempo(f: (List<TempoPoint>) -> List<TempoPoint>) = updateProject { p ->
+        p.copy(tempo = f(_tempo.value.points).sortedBy { it.beat })
+    }
+
+    fun addTempoPoint(beat: Double, bpm: Double): Int {
+        val pt = TempoPoint(beat.coerceAtLeast(0.0), bpm.coerceIn(MIN_BPM, MAX_BPM))
+        var index = 0
+        editTempo { list -> (list + pt).sortedBy { it.beat }.also { index = it.indexOf(pt) } }
+        return index
+    }
+
+    fun moveTempoPoint(index: Int, beat: Double, bpm: Double) = editTempo { list ->
+        if (index !in list.indices) return@editTempo list
+        val lo = if (index > 0) list[index - 1].beat else 0.0
+        val hi = if (index < list.size - 1) list[index + 1].beat else Double.MAX_VALUE
+        // der erste Punkt bleibt bei Beat 0
+        val b = if (index == 0) 0.0 else beat.coerceIn(lo, hi)
+        list.toMutableList().also { it[index] = TempoPoint(b, bpm.coerceIn(MIN_BPM, MAX_BPM)) }
+    }
+
+    fun removeTempoPoint(index: Int) = editTempo { list ->
+        if (index <= 0 || index !in list.indices || list.size <= 1) list else list.filterIndexed { i, _ -> i != index }
+    }
+
+    fun resetTempo() = updateProject { it.copy(tempo = null) }
 
     /** BPM und Beat-Raster eines Songs korrigieren (falls die Analyse danebenlag). */
     fun updateTrack(id: String, bpm: Double, firstBeatFrame: Double) {
@@ -311,7 +358,7 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     fun seekBeat(beat: Double) {
         val plan = player.plan ?: return
         val b = beat.coerceIn(0.0, plan.totalBeats)
-        player.seek((b * plan.masterFramesPerBeat).toLong())
+        player.seek(plan.frameAt(b))
         _position.value = b
     }
 
@@ -329,7 +376,7 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             while (isActive) {
                 val plan = player.plan
-                if (plan != null) _position.value = player.positionFrames / plan.masterFramesPerBeat
+                if (plan != null) _position.value = plan.beatAtFrame(player.positionFrames)
                 _levels.value = player.levelL to player.levelR
                 if (!player.isPlaying) { _playing.value = false; _levels.value = 0f to 0f; break }
                 delay(33)

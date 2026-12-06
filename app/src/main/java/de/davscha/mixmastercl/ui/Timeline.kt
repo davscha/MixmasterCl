@@ -63,6 +63,7 @@ import de.davscha.mixmastercl.model.EnvType
 import de.davscha.mixmastercl.model.LANE_COUNT
 import de.davscha.mixmastercl.model.LaneMix
 import de.davscha.mixmastercl.model.PlacedClip
+import de.davscha.mixmastercl.model.TempoMap
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
@@ -71,6 +72,7 @@ import kotlin.math.sin
 
 private val RULER = 26.dp
 private val STRIP = 132.dp
+private val TEMPO = 46.dp
 
 fun envColor(t: EnvType): Color = when (t) {
     EnvType.VOLUME -> FusionColors.Volume
@@ -80,15 +82,27 @@ fun envColor(t: EnvType): Color = when (t) {
 }
 
 /** Umrechnung zwischen Beats/Werten und Bildschirmkoordinaten. */
-private class Geo(val rulerH: Float, height: Float, val ppb: Float, val scroll: Float) {
-    val laneH = (height - rulerH) / LANE_COUNT
+private class Geo(
+    val rulerH: Float,
+    val tempoH: Float,
+    height: Float,
+    val ppb: Float,
+    val scroll: Float,
+    val minBpm: Double,
+    val maxBpm: Double,
+) {
+    val lanesTop = rulerH + tempoH
+    val laneH = (height - lanesTop) / LANE_COUNT
     fun x(beat: Double) = ((beat - scroll) * ppb).toFloat()
     fun beat(x: Float) = (scroll + x / ppb).toDouble()
-    fun top(lane: Int) = rulerH + lane * laneH + 3f
+    fun top(lane: Int) = lanesTop + lane * laneH + 3f
     val h get() = laneH - 6f
     fun y(lane: Int, v: Float) = top(lane) + (1f - v) * (h - 8f) + 4f
     fun v(lane: Int, y: Float) = (1f - (y - top(lane) - 4f) / (h - 8f)).coerceIn(0f, 1f)
-    fun lane(y: Float) = ((y - rulerH) / laneH).toInt()
+    fun lane(y: Float) = floor((y - lanesTop) / laneH).toInt()
+    fun inTempo(y: Float) = y > rulerH && y <= lanesTop
+    fun tempoY(bpm: Double) = rulerH + 5f + ((1.0 - (bpm - minBpm) / (maxBpm - minBpm)) * (tempoH - 10f)).toFloat()
+    fun bpmAtY(y: Float) = (minBpm + (1.0 - (y - rulerH - 5f) / (tempoH - 10f)) * (maxBpm - minBpm)).coerceIn(minBpm, maxBpm)
 }
 
 /** Punkte einer Hüllkurve – bei automatischer Lautstärke die erzeugten Punkte. */
@@ -104,6 +118,16 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
     val levels by vm.levels.collectAsState()
     val mode by vm.envMode.collectAsState()
     val project by vm.project.collectAsState()
+    val tempo by vm.tempo.collectAsState()
+    val tempoState = rememberUpdatedState(tempo)
+    // Wertebereich der Tempo-Spur: aus den Songs, auf 10er gerundet (bleibt beim Ziehen stabil)
+    val bpmRange = remember(placed) {
+        val bpms = placed.map { it.track.bpm }
+        val lo = ((bpms.minOrNull() ?: 120.0) - 10.0).let { floor(it / 10.0) * 10.0 }.coerceAtLeast(40.0)
+        val hi = ((bpms.maxOrNull() ?: 130.0) + 10.0).let { kotlin.math.ceil(it / 10.0) * 10.0 }.coerceAtMost(250.0)
+        lo to max(hi, lo + 20.0)
+    }
+    val rangeState = rememberUpdatedState(bpmRange)
 
     var ppb by rememberSaveable { mutableFloatStateOf(3f) }     // Pixel pro Beat (Zoom)
     var scroll by rememberSaveable { mutableFloatStateOf(0f) }  // Beat am linken Rand
@@ -128,6 +152,12 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
             // ---------- Kanalzüge links ----------
             Column(Modifier.width(STRIP).fillMaxHeight()) {
                 EnvModeSelector(mode, vm::setEnvMode, Modifier.fillMaxWidth().height(RULER))
+                TempoLabel(
+                    bpm = tempo.bpmAt(position),
+                    custom = project.tempo != null,
+                    onReset = vm::resetTempo,
+                    modifier = Modifier.fillMaxWidth().height(TEMPO),
+                )
                 for (lane in 0 until LANE_COUNT) {
                     val current = placed.lastOrNull {
                         it.lane == lane && position >= it.startBeat && position < it.endBeat
@@ -150,10 +180,40 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val g0 = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
+                            if (g0.inTempo(down.position.y)) {
+                                // Tempo-Punkt greifen
+                                val r = 26.dp.toPx()
+                                var th = -1
+                                var tb = r * r
+                                tempoState.value.points.forEachIndexed { i, pt ->
+                                    val dx = g0.x(pt.beat) - down.position.x
+                                    val dy = g0.tempoY(pt.bpm) - down.position.y
+                                    if (dx * dx + dy * dy < tb) { tb = dx * dx + dy * dy; th = i }
+                                }
+                                if (th < 0) return@awaitEachGesture
+                                down.consume()
+                                var tMoved = false
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        if (!tMoved && ch.uptimeMillis - down.uptimeMillis > 450) vm.removeTempoPoint(th)
+                                        ch.consume(); break
+                                    }
+                                    if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) tMoved = true
+                                    if (tMoved) {
+                                        val g = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
+                                        vm.moveTempoPoint(th, g.beat(ch.position.x), Math.round(g.bpmAtY(ch.position.y) * 10.0) / 10.0)
+                                    }
+                                    ch.consume()
+                                }
+                                return@awaitEachGesture
+                            }
                             val sel = selectedState.value ?: return@awaitEachGesture
                             val p = placedState.value.firstOrNull { it.clip.id == sel } ?: return@awaitEachGesture
                             val type = modeState.value
-                            val geo = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                            val geo = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
                             val pts = pointsOf(p, type)
                             val radius = 26.dp.toPx()
                             var hit = -1
@@ -185,7 +245,7 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                                 }
                                 if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
                                 if (moved) {
-                                    val g = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                                    val g = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
                                     vm.movePoint(sel, type, hit, g.beat(ch.position.x) - p.startBeat, g.v(p.lane, ch.position.y))
                                 }
                                 ch.consume()
@@ -207,10 +267,13 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { off ->
-                                val geo = Geo(RULER.toPx(), size.height.toFloat(), ppb, scroll)
+                                val geo = Geo(RULER.toPx(), TEMPO.toPx(), size.height.toFloat(), ppb, scroll, rangeState.value.first, rangeState.value.second)
                                 val beat = geo.beat(off.x)
                                 if (off.y <= geo.rulerH) {
                                     vm.seekBeat(beat.coerceAtLeast(0.0))
+                                } else if (geo.inTempo(off.y)) {
+                                    // Tipp in die Tempo-Spur = neuer Tempo-Punkt
+                                    vm.addTempoPoint(beat.coerceAtLeast(0.0), Math.round(geo.bpmAtY(off.y) * 10.0) / 10.0)
                                 } else {
                                     val lane = geo.lane(off.y)
                                     val hit = placedState.value.firstOrNull {
@@ -236,8 +299,8 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                     },
             ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    val geo = Geo(RULER.toPx(), size.height, ppb, scroll)
-                    drawTimeline(geo, placed, position, selected, mode, measurer) { id ->
+                    val geo = Geo(RULER.toPx(), TEMPO.toPx(), size.height, ppb, scroll, bpmRange.first, bpmRange.second)
+                    drawTimeline(geo, placed, position, selected, mode, tempo, project.tempo != null, measurer) { id ->
                         peaks.getOrPut(id) { vm.store.peaks(id) }
                     }
                 }
@@ -248,12 +311,12 @@ fun Timeline(vm: MixViewModel, modifier: Modifier) {
                         onReset = { vm.resetEnvelope(sel.clip.id, mode) },
                         onResetAll = { vm.resetEnvelope(sel.clip.id, null) },
                         onClose = { vm.select(null) },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(top = RULER + 2.dp, end = 4.dp),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = RULER + TEMPO + 2.dp, end = 4.dp),
                     )
                 }
             }
             // ---------- Pegelanzeige rechts ----------
-            LevelMeter(levels.first, levels.second, Modifier.width(30.dp).fillMaxHeight().padding(top = RULER, bottom = 4.dp))
+            LevelMeter(levels.first, levels.second, Modifier.width(30.dp).fillMaxHeight().padding(top = RULER + TEMPO, bottom = 4.dp))
         }
         // ---------- Scrollbalken unten ----------
         ScrollBar(
@@ -383,6 +446,8 @@ private fun DrawScope.drawTimeline(
     position: Double,
     selected: String?,
     mode: EnvType,
+    tempo: TempoMap,
+    customTempo: Boolean,
     measurer: TextMeasurer,
     peaksOf: (String) -> ByteArray?,
 ) {
@@ -394,9 +459,10 @@ private fun DrawScope.drawTimeline(
     for (l in 0 until LANE_COUNT) {
         drawRect(
             if (l % 2 == 0) Color(0xFF22262E) else Color(0xFF1E2128),
-            topLeft = Offset(0f, rulerH + l * geo.laneH), size = Size(size.width, geo.laneH),
+            topLeft = Offset(0f, geo.lanesTop + l * geo.laneH), size = Size(size.width, geo.laneH),
         )
     }
+    drawTempoTrack(geo, tempo, customTempo, measurer)
 
     // Raster + Lineal (Beat-Zahlen wie in Fusion: 64, 128, 192 …)
     val steps = intArrayOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
@@ -553,4 +619,54 @@ private fun ScrollBar(scroll: Float, visible: Float, total: Float, onScroll: (Fl
             )
         }
     }
+}
+
+/** Feld links neben der Tempo-Spur: aktuelles Tempo, bei eigener Kurve mit Zurücksetzen. */
+@Composable
+private fun TempoLabel(bpm: Double, custom: Boolean, onReset: () -> Unit, modifier: Modifier) {
+    Column(
+        modifier.padding(2.dp).background(Color(0xFF2A2E37), RoundedCornerShape(3.dp))
+            .clickable(enabled = custom, onClick = onReset)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("TEMPO", fontSize = 9.sp, color = TempoColor)
+        Text(formatBpm(bpm) + " BPM", fontSize = 12.sp, color = FusionColors.Text)
+        if (custom) Text("↺ Kurve zurücksetzen", fontSize = 8.sp, color = FusionColors.TextDim, maxLines = 1)
+    }
+}
+
+private val TempoColor = Color(0xFFE08CFF)
+
+private fun DrawScope.drawTempoTrack(geo: Geo, tempo: TempoMap, custom: Boolean, measurer: TextMeasurer) {
+    val top = geo.rulerH
+    drawRect(Color(0xFF191B21), Offset(0f, top), Size(size.width, geo.tempoH))
+    // Hilfslinien alle 10 BPM
+    val style = TextStyle(color = FusionColors.TextDim.copy(alpha = 0.7f), fontSize = 8.sp)
+    var g = kotlin.math.ceil(geo.minBpm / 10.0) * 10.0
+    while (g <= geo.maxBpm) {
+        val y = geo.tempoY(g)
+        drawLine(FusionColors.Grid.copy(alpha = 0.5f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+        if (y > top + 2f && y < top + geo.tempoH - 10f) {
+            drawText(measurer, g.toInt().toString(), Offset(2f, y - 10f), style, maxLines = 1, size = Size(30f, 14f * density))
+        }
+        g += 10.0
+    }
+    // Kurve
+    val path = Path()
+    var xi = 0
+    var first = true
+    while (xi <= size.width.toInt()) {
+        val y = geo.tempoY(tempo.bpmAt(geo.beat(xi.toFloat()).coerceAtLeast(0.0)))
+        if (first) { path.moveTo(xi.toFloat(), y); first = false } else path.lineTo(xi.toFloat(), y)
+        xi += 3
+    }
+    drawPath(path, TempoColor, style = Stroke(width = 2f))
+    // Punkte (hohl = automatisch aus den Songs)
+    for (pt in tempo.points) {
+        val c = Offset(geo.x(pt.beat), geo.tempoY(pt.bpm))
+        if (c.x < -10f || c.x > size.width + 10f) continue
+        if (custom) drawCircle(TempoColor, 6f, c) else drawCircle(TempoColor, 6f, c, style = Stroke(2f))
+    }
+    drawLine(FusionColors.Grid, Offset(0f, top + geo.tempoH), Offset(size.width, top + geo.tempoH), strokeWidth = 1f)
 }

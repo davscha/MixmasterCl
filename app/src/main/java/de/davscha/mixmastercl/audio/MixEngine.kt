@@ -4,6 +4,7 @@ import de.davscha.mixmastercl.model.EnvType
 import de.davscha.mixmastercl.model.LaneMix
 import de.davscha.mixmastercl.model.PlacedClip
 import de.davscha.mixmastercl.model.SAMPLE_RATE
+import de.davscha.mixmastercl.model.TempoMap
 import de.davscha.mixmastercl.model.eqDb
 import java.nio.ShortBuffer
 import kotlin.math.pow
@@ -11,14 +12,15 @@ import kotlin.math.tanh
 
 /** Unveränderlicher Schnappschuss des Mixes, den der Audio-Thread abspielt. */
 class MixPlan(
-    val masterBpm: Double,
+    val tempo: TempoMap,
     val clips: List<PlanClip>,
     val lanes: List<LaneMix> = emptyList(),
 ) {
-    val masterFramesPerBeat: Double = SAMPLE_RATE * 60.0 / masterBpm
     val totalBeats: Double = clips.maxOfOrNull { it.placed.endBeat } ?: 0.0
-    val totalFrames: Long = (totalBeats * masterFramesPerBeat).toLong()
+    val totalFrames: Long = (tempo.timeAt(totalBeats) * SAMPLE_RATE).toLong()
     fun lane(i: Int): LaneMix = lanes.getOrNull(i) ?: LaneMix()
+    fun frameAt(beat: Double): Long = (tempo.timeAt(beat) * SAMPLE_RATE).toLong()
+    fun beatAtFrame(frame: Long): Double = tempo.beatAt(frame.toDouble() / SAMPLE_RATE)
 }
 
 class PlanClip(
@@ -36,6 +38,7 @@ class MixEngine {
 
     private var bufL = FloatArray(0)
     private var bufR = FloatArray(0)
+    private var beats = DoubleArray(0)
     private val eqs = HashMap<String, ThreeBandEq>()
     private var lastFrame = Long.MIN_VALUE
 
@@ -48,9 +51,20 @@ class MixEngine {
         if (startFrame != lastFrame) eqs.clear()
         lastFrame = startFrame + n
 
-        val mfpb = plan.masterFramesPerBeat
-        val beat0 = startFrame / mfpb
-        val beat1 = (startFrame + n) / mfpb
+        // Beat-Position jedes Frames: exakt an den Teilblock-Grenzen, dazwischen linear
+        if (beats.size < n + 1) beats = DoubleArray(n + 1)
+        var s0 = 0
+        var bS = plan.beatAtFrame(startFrame)
+        while (s0 < n) {
+            val m = minOf(SUB, n - s0)
+            val bE = plan.beatAtFrame(startFrame + s0 + m)
+            for (k in 0 until m) beats[s0 + k] = bS + (bE - bS) * k / m
+            s0 += m
+            bS = bE
+        }
+        beats[n] = bS
+        val beat0 = beats[0]
+        val beat1 = beats[n]
 
         for (pc in plan.clips) {
             val p = pc.placed
@@ -66,8 +80,8 @@ class MixEngine {
             var sub = 0
             while (sub < n) {
                 val m = minOf(SUB, n - sub)
-                val relA = (startFrame + sub) / mfpb - p.startBeat
-                val relB = (startFrame + sub + m) / mfpb - p.startBeat
+                val relA = beats[sub] - p.startBeat
+                val relB = beats[sub + m] - p.startBeat
                 val relMid = (relA + relB) / 2
                 val g0 = p.volumeAt(relA) * laneGain
                 val g1 = p.volumeAt(relB) * laneGain
@@ -79,7 +93,7 @@ class MixEngine {
                 val useEq = !eq.flat
                 for (k in 0 until m) {
                     val j = sub + k
-                    val b = (startFrame + j) / mfpb
+                    val b = beats[j]
                     if (b < p.startBeat || b >= p.endBeat) continue
                     val gain = g0 + (g1 - g0) * (k.toFloat() / m)
                     val src = track.firstBeatFrame + (p.clip.inBeat + (b - p.startBeat)) * tfpb

@@ -120,6 +120,9 @@ data class Project(
     val masterBpm: Double = 128.0,
     val clips: List<Clip> = emptyList(),
     val lanes: List<LaneMix> = List(LANE_COUNT) { LaneMix() },
+    val tempoMode: TempoMode = TempoMode.FOLLOW,
+    /** Eigene Tempokurve; null = automatisch aus [tempoMode]. */
+    val tempo: List<TempoPoint>? = null,
 ) {
     fun lane(i: Int): LaneMix = lanes.getOrNull(i) ?: LaneMix()
 }

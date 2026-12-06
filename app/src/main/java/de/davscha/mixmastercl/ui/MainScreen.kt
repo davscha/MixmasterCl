@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.davscha.mixmastercl.model.LibraryTrack
 import de.davscha.mixmastercl.model.SAMPLE_RATE
+import de.davscha.mixmastercl.model.TempoMode
 
 @Composable
 fun MainScreen(vm: MixViewModel) {
@@ -117,9 +119,8 @@ fun MainScreen(vm: MixViewModel) {
     var showOpen by remember { mutableStateOf(false) }
     var topFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
 
-    val masterFpb = SAMPLE_RATE * 60.0 / bpm
+    val tempo by vm.tempo.collectAsState()
     val totalBeats = placed.maxOfOrNull { it.endBeat } ?: 0.0
-    val secPerBeat = masterFpb / SAMPLE_RATE
 
     Box(Modifier.fillMaxSize().background(FusionColors.Background)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -150,11 +151,16 @@ fun MainScreen(vm: MixViewModel) {
                         topFraction = (topFraction + dy).coerceIn(0.15f, 0.75f)
                     }
                     StatusBar(
-                        currentSec = position * secPerBeat,
-                        totalSec = totalBeats * secPerBeat,
+                        currentSec = tempo.timeAt(position),
+                        totalSec = tempo.timeAt(totalBeats),
                         currentBeat = position,
-                        bpm = bpm,
-                        auto = project.autoBpm,
+                        bpm = tempo.bpmAt(position),
+                        tag = when {
+                            project.tempo != null -> "✎"
+                            project.tempoMode == TempoMode.FOLLOW -> "F"
+                            project.autoBpm -> "A"
+                            else -> ""
+                        },
                         onBpmClick = { showMasterBpm = true },
                     )
                     Timeline(vm = vm, modifier = Modifier.fillMaxWidth().weight(1f))
@@ -194,8 +200,14 @@ fun MainScreen(vm: MixViewModel) {
         }
     }
     if (showMasterBpm) {
-        MasterBpmDialog(project.autoBpm, bpm, onDismiss = { showMasterBpm = false }) { auto, value ->
-            vm.setMasterBpm(auto, value); showMasterBpm = false
+        TempoDialog(
+            mode = project.tempoMode,
+            autoMedian = project.autoBpm,
+            bpm = bpm,
+            hasCurve = project.tempo != null,
+            onDismiss = { showMasterBpm = false },
+        ) { mode, auto, value, reset ->
+            vm.setTempo(mode, auto, value, reset); showMasterBpm = false
         }
     }
     if (showSaveAs) {
@@ -467,7 +479,10 @@ private fun PlaylistPanel(
                             Cell(p.track.title, 3f)
                             Cell(p.track.artist, 2f, dim = true)
                             Cell(formatBpm(p.track.bpm), 1.1f, align = TextAlign.End,
-                                color = if (kotlin.math.abs(p.track.bpm - bpm) > bpm * 0.08) Color(0xFFFF7070) else FusionColors.Text)
+                                // rot = großer Tempo-Sprung zum vorherigen Song
+                                color = placed.getOrNull(i - 1)?.let { prev ->
+                                    if (kotlin.math.abs(p.track.bpm - prev.track.bpm) > prev.track.bpm * 0.08) Color(0xFFFF7070) else null
+                                } ?: FusionColors.Text)
                             Cell(if (i == 0) "–" else "${p.fadeInBeats.toInt()} Beats", 1.4f, align = TextAlign.End, dim = true)
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -595,7 +610,7 @@ private fun StatusBar(
     totalSec: Double,
     currentBeat: Double,
     bpm: Double,
-    auto: Boolean,
+    tag: String,
     onBpmClick: () -> Unit,
 ) {
     Row(
@@ -625,7 +640,7 @@ private fun StatusBar(
                 .padding(horizontal = 10.dp, vertical = 5.dp),
         ) {
             Text(
-                formatBpm(bpm) + if (auto) " A" else "",
+                formatBpm(bpm) + if (tag.isNotEmpty()) " $tag" else "",
                 color = FusionColors.Text, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
             )
         }
@@ -689,33 +704,66 @@ private fun TrackBpmDialog(track: LibraryTrack, onDismiss: () -> Unit, onSave: (
     )
 }
 
+/** T03: Tempo steuern – Songs folgen (Fusion-Standard) oder festes Tempo. */
 @Composable
-private fun MasterBpmDialog(auto: Boolean, bpm: Double, onDismiss: () -> Unit, onSave: (Boolean, Double) -> Unit) {
-    var isAuto by remember { mutableStateOf(auto) }
+private fun TempoDialog(
+    mode: TempoMode,
+    autoMedian: Boolean,
+    bpm: Double,
+    hasCurve: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (TempoMode, Boolean, Double, Boolean) -> Unit,
+) {
+    var m by remember { mutableStateOf(mode) }
+    var isAuto by remember { mutableStateOf(autoMedian) }
     var text by remember { mutableStateOf("%.2f".format(java.util.Locale.US, bpm)) }
+    var reset by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Master-Tempo") },
+        title = { Text("Tempo") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = isAuto, onCheckedChange = { isAuto = it })
-                    Spacer(Modifier.width(10.dp))
-                    Text("Automatisch (Mittelwert der Playlist)")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().clickable { m = TempoMode.FOLLOW }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = m == TempoMode.FOLLOW, onClick = { m = TempoMode.FOLLOW })
+                    Column {
+                        Text("Songs folgen")
+                        Text("Jeder Song in seinem Tempo, in der Überblendung gleitend", color = FusionColors.TextDim, fontSize = 12.sp)
+                    }
                 }
-                OutlinedTextField(
-                    value = text, onValueChange = { text = it }, enabled = !isAuto,
-                    label = { Text("BPM") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                Text(
-                    "Alle Songs werden auf dieses Tempo gebracht. Tempoverläufe folgen in Episode T03.",
-                    color = FusionColors.TextDim, fontSize = 13.sp,
-                )
+                Row(Modifier.fillMaxWidth().clickable { m = TempoMode.CONSTANT }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = m == TempoMode.CONSTANT, onClick = { m = TempoMode.CONSTANT })
+                    Column {
+                        Text("Festes Tempo")
+                        Text("Alle Songs laufen im selben Tempo", color = FusionColors.TextDim, fontSize = 12.sp)
+                    }
+                }
+                if (m == TempoMode.CONSTANT) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = isAuto, onCheckedChange = { isAuto = it })
+                        Spacer(Modifier.width(10.dp))
+                        Text("Mittelwert der Playlist")
+                    }
+                    OutlinedTextField(
+                        value = text, onValueChange = { text = it }, enabled = !isAuto,
+                        label = { Text("BPM") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                }
+                if (hasCurve) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = reset, onCheckedChange = { reset = it })
+                        Spacer(Modifier.width(10.dp))
+                        Text("Eigene Tempokurve verwerfen")
+                    }
+                    Text(
+                        "Solange eine eigene Tempokurve besteht (✎), gilt sie statt der Einstellung oben.",
+                        color = FusionColors.TextDim, fontSize = 12.sp,
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(isAuto, text.replace(',', '.').toDoubleOrNull() ?: bpm) }) { Text("OK") }
+            TextButton(onClick = { onSave(m, isAuto, text.replace(',', '.').toDoubleOrNull() ?: bpm, reset) }) { Text("OK") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )

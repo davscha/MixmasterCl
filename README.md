@@ -12,7 +12,7 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 |---|---|---|
 | T01 | Your First Mix | ✅ |
 | T02 | Adjusting Volumes and EQ | ✅ |
-| T03 | Controlling Your Tempo | ⏳ |
+| T03 | Controlling Your Tempo | ✅ |
 | T04 | Editing Your Mix on the Timeline | ⏳ |
 | T05 | Remixing with Loops and Overlays | ⏳ |
 | T06 | Playing with Plug-in Effects | ⏳ |
@@ -52,6 +52,21 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 - Timeline zeichnet nicht mehr über Kanalzüge und Modus-Umschalter
 - Drehregler ruhiger (ganzer Weg ≈ 300 dp) und rasten bei 0 dB ein
 - Hüllkurve: Linie direkt greifen → Punkt entsteht und hängt am Finger
+
+## T03 – Controlling Your Tempo
+
+- **Songs folgen** (Standard, wie Fusion): Jeder Song läuft in seinem eigenen Tempo – keine verstimmten
+  Songs mehr. Nur während der Überblendung gleitet das Tempo vom alten zum neuen Song.
+- **Festes Tempo**: der ganze Mix in einem Tempo (fester Wert oder Mittelwert der Playlist).
+  Umschalten per Tipp auf das BPM-Feld rechts im grünen Statusbalken.
+  Kürzel dort: **F** = Songs folgen, **A** = fest (Mittelwert), **✎** = eigene Kurve.
+- **Tempo-Spur** (lila, unter dem Lineal):
+  - **Tippen** setzt einen Tempo-Punkt
+  - **Punkt ziehen**: Position und BPM ändern (0,1-BPM-Schritte)
+  - **Lange halten und loslassen**: Punkt löschen
+  - Links zeigt das Feld **TEMPO** das aktuelle BPM; bei eigener Kurve: antippen = zurücksetzen.
+- Statusbalken (CURRENT/REMAINING/TOTAL) rechnet mit der echten Tempokurve.
+- Playlist: BPM rot = großer Tempo-Sprung (> 8 %) zum vorherigen Song.
 
 ## Technik
 
