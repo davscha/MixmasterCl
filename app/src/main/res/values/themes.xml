@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MixMasterCL" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF1B1E24</item>
+        <item name="android:statusBarColor">#FF14161B</item>
+        <item name="android:navigationBarColor">#FF14161B</item>
+    </style>
+</resources>

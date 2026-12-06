@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- zwei überlappende Wellenform-Blöcke wie in der Timeline -->
+    <path android:fillColor="#FFFF8A1F" android:pathData="M26,40h34a4,4 0 0 1 4,4v8a4,4 0 0 1 -4,4h-34a4,4 0 0 1 -4,-4v-8a4,4 0 0 1 4,-4z"/>
+    <path android:fillColor="#FF3FA9F5" android:pathData="M48,56h34a4,4 0 0 1 4,4v8a4,4 0 0 1 -4,4h-34a4,4 0 0 1 -4,-4v-8a4,4 0 0 1 4,-4z"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.5" android:pathData="M30,48 L60,48 M52,64 L80,64"/>
+    <path android:strokeColor="#FFFFE14D" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M44,46 L66,66"/>
+</vector>

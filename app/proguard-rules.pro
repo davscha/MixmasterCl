@@ -1,0 +1,4 @@
+-keepattributes *Annotation*, InnerClasses
+-keep,includedescriptorclasses class de.davscha.mixmastercl.model.**$$serializer { *; }
+-keepclassmembers class de.davscha.mixmastercl.model.** { *** Companion; }
+-keepclasseswithmembers class de.davscha.mixmastercl.model.** { kotlinx.serialization.KSerializer serializer(...); }
