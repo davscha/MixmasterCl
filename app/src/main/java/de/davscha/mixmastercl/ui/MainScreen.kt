@@ -126,11 +126,12 @@ fun MainScreen(vm: MixViewModel) {
             )
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val totalHeight = maxHeight
+                val isWide = maxWidth >= 640.dp
                 Column(Modifier.fillMaxSize()) {
                     // ---------- oberer Bereich: Bibliothek | Playlist ----------
                     Box(Modifier.fillMaxWidth().height(totalHeight * topFraction)) {
                         TopPanels(
-                            wide = maxWidth >= 640.dp,
+                            wide = isWide,
                             library = library.tracks,
                             vm = vm,
                             playing = playing,
