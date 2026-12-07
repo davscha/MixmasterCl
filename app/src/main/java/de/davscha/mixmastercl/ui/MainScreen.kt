@@ -10,6 +10,10 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -85,6 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.davscha.mixmastercl.model.AutoMix
 import de.davscha.mixmastercl.model.LibraryTrack
 import de.davscha.mixmastercl.model.SAMPLE_RATE
 import de.davscha.mixmastercl.model.TempoMode
@@ -117,6 +122,7 @@ fun MainScreen(vm: MixViewModel) {
     var showMasterBpm by remember { mutableStateOf(false) }
     var showSaveAs by remember { mutableStateOf(false) }
     var showOpen by remember { mutableStateOf(false) }
+    var showAutoMix by remember { mutableStateOf(false) }
     var topFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
 
     val tempo by vm.tempo.collectAsState()
@@ -131,6 +137,7 @@ fun MainScreen(vm: MixViewModel) {
                 onOpen = { showOpen = true },
                 onSaveAs = { showSaveAs = true },
                 onExport = { exportLauncher.launch("${project.name}.wav") },
+                onAutoMix = { showAutoMix = true },
             )
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val totalHeight = maxHeight
@@ -213,6 +220,16 @@ fun MainScreen(vm: MixViewModel) {
     if (showSaveAs) {
         SaveAsDialog(project.name, onDismiss = { showSaveAs = false }) { vm.saveProjectAs(it); showSaveAs = false }
     }
+    if (showAutoMix) {
+        AutoMixDialog(
+            librarySize = library.tracks.size,
+            playlistSize = placed.size,
+            onDismiss = { showAutoMix = false },
+        ) { opt, fromPlaylist ->
+            showAutoMix = false
+            vm.autoMix(opt, fromPlaylist)
+        }
+    }
     if (showOpen) {
         OpenDialog(vm, onDismiss = { showOpen = false })
     }
@@ -228,6 +245,7 @@ private fun MenuBar(
     onOpen: () -> Unit,
     onSaveAs: () -> Unit,
     onExport: () -> Unit,
+    onAutoMix: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(FusionColors.Header).padding(horizontal = 4.dp),
@@ -242,6 +260,9 @@ private fun MenuBar(
         }
         MenuButton("Bibliothek") { close ->
             DropdownMenuItem(text = { Text("Songs hinzufügen …") }, onClick = { close(); onImport() })
+        }
+        MenuButton("Mix") { close ->
+            DropdownMenuItem(text = { Text("Auto-Mix …") }, onClick = { close(); onAutoMix() })
         }
         Spacer(Modifier.weight(1f))
         Text(projectName, color = FusionColors.TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -349,7 +370,7 @@ private fun LibraryPanel(
             HeaderCell("Interpret" + arrow(SortCol.ARTIST), 2f) { header(SortCol.ARTIST) }
             HeaderCell("BPM" + arrow(SortCol.BPM), 1.1f, TextAlign.End) { header(SortCol.BPM) }
             HeaderCell("Zeit" + arrow(SortCol.TIME), 1f, TextAlign.End) { header(SortCol.TIME) }
-            HeaderCell("Tonart", 0.9f, TextAlign.End) {}
+            HeaderCell("Tonart", 1.2f, TextAlign.End) {}
             Spacer(Modifier.width(36.dp))
         }
         if (tracks.isEmpty()) {
@@ -374,7 +395,7 @@ private fun LibraryPanel(
                             Cell(t.artist, 2f, dim = true)
                             Cell(formatBpm(t.bpm), 1.1f, align = TextAlign.End)
                             Cell(formatTime(t.durationSec), 1f, align = TextAlign.End)
-                            Cell("–", 0.9f, align = TextAlign.End, dim = true)
+                            Cell(t.camelot?.let { "$it ${t.keyName ?: ""}" } ?: "…", 1.2f, align = TextAlign.End, dim = t.camelot == null)
                             IconButton(onClick = { vm.addToMix(t) }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.Add, "Zur Playlist", tint = FusionColors.WaveA, modifier = Modifier.size(20.dp))
                             }
@@ -382,6 +403,7 @@ private fun LibraryPanel(
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Zur Playlist hinzufügen") }, onClick = { menu = false; vm.addToMix(t) })
                             DropdownMenuItem(text = { Text("BPM / Beat-Raster bearbeiten …") }, onClick = { menu = false; onEditBpm(t) })
+                            DropdownMenuItem(text = { Text("Neu analysieren (Tonart, Aufbau)") }, onClick = { menu = false; vm.reanalyze(t.id) })
                             DropdownMenuItem(text = { Text("Aus Bibliothek löschen") }, onClick = { menu = false; vm.removeTrackFromLibrary(t.id) })
                         }
                     }
@@ -767,6 +789,81 @@ private fun TempoDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
+}
+
+/** Auto-Mix: Songs auswählen, ordnen und überblenden lassen. */
+@Composable
+private fun AutoMixDialog(
+    librarySize: Int,
+    playlistSize: Int,
+    onDismiss: () -> Unit,
+    onStart: (AutoMix.Options, Boolean) -> Unit,
+) {
+    var fromPlaylist by remember { mutableStateOf(playlistSize >= 2) }
+    var arc by remember { mutableStateOf(AutoMix.Arc.RISING) }
+    var fade by remember { mutableStateOf(AutoMix.Fade.AUTO) }
+    var useKey by remember { mutableStateOf(true) }
+    var bassSwap by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Auto-Mix") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Songs", fontSize = 13.sp, color = FusionColors.TextDim)
+                ChoiceRow(
+                    listOf("Ganze Bibliothek ($librarySize)" to false, "Nur Playlist ($playlistSize)" to true),
+                    fromPlaylist,
+                ) { fromPlaylist = it }
+                Text("Energiebogen", fontSize = 13.sp, color = FusionColors.TextDim)
+                ChoiceRow(AutoMix.Arc.entries.map { it.label to it }, arc) { arc = it }
+                Text("Überblendung", fontSize = 13.sp, color = FusionColors.TextDim)
+                ChoiceRow(AutoMix.Fade.entries.map { it.label to it }, fade) { fade = it }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = useKey, onCheckedChange = { useKey = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("Tonart beachten (Camelot)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = bassSwap, onCheckedChange = { bassSwap = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text("Bass-Swap in der Überblendung")
+                }
+                Text(
+                    "Die App sortiert nach Tempo, Tonart und Energie und schneidet an Abschnittsgrenzen " +
+                        "(Outro → Intro). Bei großen Tempo-Sprüngen wird kurz geschnitten. " +
+                        "Der aktuelle Mix wird vorher als „Vor Auto-Mix“ gesichert.",
+                    fontSize = 12.sp, color = FusionColors.TextDim,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onStart(AutoMix.Options(arc, fade, useKey, bassSwap), fromPlaylist) }) { Text("Mix erstellen") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+/** Auswahlknöpfe nebeneinander (umbrechend). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> ChoiceRow(options: List<Pair<String, T>>, selected: T, onSelect: (T) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((label, value) in options) {
+            val active = value == selected
+            Text(
+                label,
+                fontSize = 13.sp,
+                color = if (active) Color.Black else FusionColors.Text,
+                modifier = Modifier
+                    .background(if (active) FusionColors.Accent else FusionColors.PanelLight, RoundedCornerShape(14.dp))
+                    .clickable { onSelect(value) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
+    }
 }
 
 @Composable

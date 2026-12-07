@@ -4,7 +4,12 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import de.davscha.mixmastercl.audio.Analyzer
 import de.davscha.mixmastercl.audio.BpmDetector
+import de.davscha.mixmastercl.model.ANALYSIS_VERSION
+import de.davscha.mixmastercl.model.AutoMix
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import de.davscha.mixmastercl.audio.Decoder
 import de.davscha.mixmastercl.audio.MixPlan
 import de.davscha.mixmastercl.audio.MixPlayer
@@ -90,7 +95,14 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     private val _envMode = MutableStateFlow(EnvType.VOLUME)
     val envMode: StateFlow<EnvType> = _envMode.asStateFlow()
 
-    init { rebuild(save = false) }
+    init {
+        rebuild(save = false)
+        // Songs aus älteren Versionen still im Hintergrund nachanalysieren
+        viewModelScope.launch {
+            delay(1500)
+            ensureAnalyzed(_library.value.tracks, showDialog = false)
+        }
+    }
 
     private fun libMap(): Map<String, LibraryTrack> = _library.value.tracks.associateBy { it.id }
 
@@ -140,15 +152,19 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
                 val result = withContext(Dispatchers.Default) {
                     runCatching {
                         val dec = Decoder().decode(ctx, uri, store.pcmFile(id)) { pr ->
-                            _import.value = ImportState(title, i + 1, uris.size, pr)
+                            _import.value = ImportState(title, i + 1, uris.size, pr * 0.7f)
                         }
                         store.putPeaks(id, dec.peaks)
                         val bpm = BpmDetector.detect(dec.onset)
-                        LibraryTrack(
+                        val raw = LibraryTrack(
                             id = id, title = title, artist = artist,
                             totalFrames = dec.totalFrames, bpm = bpm.bpm,
                             detectedBpm = bpm.bpm, firstBeatFrame = bpm.firstBeatFrame,
                         )
+                        // Tonart, Energie und Aufbau gleich mit analysieren
+                        runCatching {
+                            analyzeBlocking(raw) { pr -> _import.value = ImportState(title, i + 1, uris.size, 0.7f + pr * 0.3f) }
+                        }.getOrDefault(raw)
                     }
                 }
                 result.onSuccess { track ->
@@ -245,6 +261,10 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
             if (it.id == id) it.copy(bpm = bpm.coerceIn(40.0, 250.0), firstBeatFrame = firstBeatFrame.coerceAtLeast(0.0)) else it
         })
         store.saveLibrary(_library.value)
+        // neues Beat-Raster → Abschnitte neu bestimmen
+        viewModelScope.launch {
+            libMap()[id]?.let { t -> ensureAnalyzed(listOf(t.copy(analysisVersion = 0)), showDialog = false) }
+        }
         // Länge der Clips an das neue Raster anpassen
         val t = libMap()[id]
         updateProject { p ->
@@ -337,6 +357,88 @@ class MixViewModel(app: Application) : AndroidViewModel(app) {
     fun setLength(id: String, len: Double) = editClip(id) { c ->
         val max = libMap()[c.trackId]?.let { floor(it.beats - c.inBeat) } ?: c.lengthBeats
         c.copy(lengthBeats = len.coerceIn(MIN_CLIP_BEATS, max.coerceAtLeast(MIN_CLIP_BEATS)))
+    }
+
+    // ---------- Analyse & Auto-Mix ----------
+
+    private val analysisMutex = Mutex()
+
+    /** Analysiert einen Song (blockierend, im Hintergrund-Thread aufrufen). */
+    private fun analyzeBlocking(t: LibraryTrack, onProgress: (Float) -> Unit = {}): LibraryTrack {
+        val pcm = store.pcm(t.id) ?: return t
+        val frames = minOf(t.totalFrames, pcm.capacity() / 2L)
+        val r = Analyzer.analyze(pcm, frames, t.bpm, t.firstBeatFrame, onProgress)
+        return t.copy(
+            analysisVersion = ANALYSIS_VERSION,
+            camelot = r.camelot,
+            keyName = r.keyName,
+            loudnessDb = r.loudnessDb,
+            brightness = r.brightness,
+            barEnergy = r.barEnergy,
+            sections = r.sections,
+        )
+    }
+
+    private fun replaceTrack(t: LibraryTrack) {
+        _library.value = Library(_library.value.tracks.map { if (it.id == t.id) t else it })
+        store.saveLibrary(_library.value)
+    }
+
+    /** Stellt sicher, dass alle Songs analysiert sind (für Auto-Mix, Tonart-Spalte, Abschnitte). */
+    private suspend fun ensureAnalyzed(tracks: List<LibraryTrack>, showDialog: Boolean) {
+        val todo = tracks.filter { !it.analyzed }
+        if (todo.isEmpty()) return
+        analysisMutex.withLock {
+            todo.forEachIndexed { i, t0 ->
+                val current = libMap()[t0.id] ?: return@forEachIndexed
+                if (current.analyzed && t0.analysisVersion != 0) return@forEachIndexed
+                if (showDialog) _import.value = ImportState("Analysiere „${current.title}“", i + 1, todo.size, 0f)
+                val done = withContext(Dispatchers.Default) {
+                    runCatching {
+                        analyzeBlocking(current) { pr ->
+                            if (showDialog) _import.value = ImportState("Analysiere „${current.title}“", i + 1, todo.size, pr)
+                        }
+                    }.getOrNull()
+                }
+                if (done != null) replaceTrack(done)
+            }
+            if (showDialog) _import.value = null
+        }
+        rebuild(save = false)
+    }
+
+    fun reanalyze(trackId: String) {
+        val t = libMap()[trackId] ?: return
+        viewModelScope.launch { ensureAnalyzed(listOf(t.copy(analysisVersion = 0)), showDialog = true) }
+    }
+
+    /** Erstellt automatisch einen Mix (Reihenfolge, Schnitte, Überblendungen). */
+    fun autoMix(opt: AutoMix.Options, fromPlaylist: Boolean) {
+        if (_import.value != null) return
+        viewModelScope.launch {
+            val source = if (fromPlaylist) _placed.value.map { it.track }.distinctBy { it.id } else _library.value.tracks
+            if (source.size < 2) {
+                _message.value = "Für einen Auto-Mix werden mindestens zwei Songs gebraucht."
+                return@launch
+            }
+            ensureAnalyzed(source, showDialog = true)
+            val lib = libMap()
+            val tracks = source.mapNotNull { lib[it.id] }
+            val clips = withContext(Dispatchers.Default) {
+                AutoMix.build(AutoMix.order(tracks, opt), opt)
+            }
+            stop()
+            _selected.value = null
+            val before = _project.value
+            if (before.clips.isNotEmpty()) {
+                withContext(Dispatchers.IO) { runCatching { store.saveProjectAs(before.copy(name = "Vor Auto-Mix")) } }
+            }
+            _project.value = before.copy(name = "Auto-Mix", clips = clips, tempoMode = TempoMode.FOLLOW, tempo = null)
+            rebuild()
+            _message.value = if (before.clips.isNotEmpty())
+                "Auto-Mix mit ${clips.size} Songs erstellt – der vorherige Mix liegt unter „Vor Auto-Mix“."
+            else "Auto-Mix mit ${clips.size} Songs erstellt."
+        }
     }
 
     // ---------- Projekte ----------

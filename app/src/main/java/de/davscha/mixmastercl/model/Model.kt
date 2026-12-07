@@ -16,7 +16,24 @@ data class LibraryTrack(
     val detectedBpm: Double,
     /** Position des ersten Beats in Frames. */
     val firstBeatFrame: Double,
+    // ----- Analyse für den Auto-Mix -----
+    /** Stand der Analyse; kleiner als [ANALYSIS_VERSION] = neu analysieren. */
+    val analysisVersion: Int = 0,
+    /** Tonart im Camelot-System, z. B. „8A“. */
+    val camelot: String? = null,
+    /** Tonart als Name, z. B. „Am“. */
+    val keyName: String? = null,
+    /** Mittlere Lautheit in dB (für die Energie-Bewertung). */
+    val loudnessDb: Float = 0f,
+    /** Anteil hoher Frequenzen 0..1 (hell/treibend). */
+    val brightness: Float = 0f,
+    /** Energie je Takt 0..1. */
+    val barEnergy: List<Float> = emptyList(),
+    /** Beginn der Abschnitte in Beats (ab dem ersten Beat), immer mit 0. */
+    val sections: List<Double> = emptyList(),
 ) {
+    val analyzed: Boolean get() = analysisVersion >= ANALYSIS_VERSION
+
     val framesPerBeat: Double get() = SAMPLE_RATE * 60.0 / bpm
     val durationSec: Double get() = totalFrames / SAMPLE_RATE.toDouble()
     /** Spielbare Beats ab dem ersten Beat. */
@@ -131,6 +148,7 @@ data class Project(
 data class Library(val tracks: List<LibraryTrack> = emptyList())
 
 const val SAMPLE_RATE = 44100
+const val ANALYSIS_VERSION = 1
 
 /** Ein Clip mit berechneter Lage auf der Timeline (in Master-Beats). */
 data class PlacedClip(

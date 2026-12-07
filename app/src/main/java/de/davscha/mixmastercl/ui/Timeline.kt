@@ -584,6 +584,13 @@ private fun DrawScope.drawTimeline(
                     xi++
                 }
             }
+            // Abschnittsgrenzen aus der Analyse (gute Schnittstellen)
+            for (sec in p.track.sections) {
+                if (sec <= p.clip.inBeat || sec >= p.clip.inBeat + p.clip.lengthBeats) continue
+                val sx = geo.x(p.startBeat + sec - p.clip.inBeat)
+                drawLine(Color.White.copy(alpha = 0.45f), Offset(sx, top), Offset(sx, top + h), strokeWidth = 1.5f)
+                drawLine(Color.White.copy(alpha = 0.9f), Offset(sx, top), Offset(sx, top + 8f), strokeWidth = 3f)
+            }
             // 0-dB-Linie bei EQ-Ansicht
             if (mode != EnvType.VOLUME) {
                 val y0 = geo.y(lane, EQ_NEUTRAL)

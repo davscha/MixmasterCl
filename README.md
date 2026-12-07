@@ -76,6 +76,24 @@ entlang der offiziellen Tutorial-Reihe (Playlist „MixMeister Fusion“ von Mix
 - **Song kürzen:** Gewählter Song hat weiße Griffe an beiden Kanten – Kante ziehen kürzt vorn bzw. hinten.
 - Alles rastet auf ganze Beats ein.
 
+## Auto-Mix (Menü „Mix“ → „Auto-Mix …“)
+
+Erstellt einen kompletten Mix ohne Internet und ohne PC:
+
+- **Analyse** jedes Songs beim Import (ältere Songs werden im Hintergrund nachgeholt):
+  - **Tonart** per Chroma-Analyse und Tonart-Profilen, angezeigt im Camelot-System (Spalte „Tonart“)
+  - **Energie** je Takt (Lautheit, Helligkeit)
+  - **Abschnitte**: Stellen, an denen sich Klang und Energie deutlich ändern, eingerastet auf 4/8-Takt-Phrasen.
+    In der Timeline als weiße Marken sichtbar.
+- **Reihenfolge**: bewertet jedes Song-Paar nach Tempo-Abstand, Tonart (Camelot-Rad) und Energie-Anschluss
+  und folgt dem gewählten Energiebogen (Steigernd, Welle, Gleichmäßig oder Reihenfolge behalten).
+- **Schnitte**: Song A wird an seiner letzten passenden Abschnittsgrenze verlassen (Outro),
+  Song B steigt mit seinem Intro ein. Überblendung Auto (aus dem Aufbau, 16–64 Beats) oder fest.
+  Bei Tempo-Sprüngen über 8 % wird kurz (8 Beats) geschnitten.
+- **Bass-Swap**: Der neue Song kommt ohne Bass, in der Mitte der Überblendung wird der Bass getauscht.
+- Der bisherige Mix wird als „Vor Auto-Mix“ gesichert; das Ergebnis lässt sich mit allen Werkzeugen nachbearbeiten.
+- Bibliothek: langes Drücken → „Neu analysieren“.
+
 ## Technik
 
 - Dekodierung mit `MediaExtractor`/`MediaCodec` nach 16-Bit-PCM (44,1 kHz) im App-Speicher
